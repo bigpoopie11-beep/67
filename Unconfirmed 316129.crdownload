@@ -1,0 +1,1525 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Neon Dash</title>
+</head>
+<body style="margin:0; background:#070A12;">
+<script>
+/* (() => {
+// ============================================================
+// NEON DASH — BIG LEVEL TABS + UNIQUE LEVELS + MOVING BLOCKS + SAWS
+// Fixes requested:
+// - Level 1 faster + less lame
+// - Moving blocks up/down
+// - More unique obstacles (saws, ceiling spike patterns)
+// - No checkpoints, levels not connected
+// - Always return to menu (Esc + click menu)
+// - % complete bar + number
+// - Safe storage (no localStorage crash)
+// ============================================================
+
+// ========================= RESET PAGE =========================
+document.documentElement.innerHTML =
+"<head><title>Neon Dash (Big Tabs)</title></head><body></body>";
+const body = document.body;
+body.style.margin = "0";
+body.style.background = "#070A12";
+body.style.overflow = "hidden";
+body.style.userSelect = "none";
+body.style.fontFamily = "system-ui, Segoe UI, Arial";
+body.style.display = "grid";
+body.style.placeItems = "center";
+body.style.height = "100vh";
+
+const wrap = document.createElement("div");
+wrap.style.display = "grid";
+wrap.style.placeItems = "center";
+wrap.style.gap = "10px";
+body.appendChild(wrap);
+
+const canvas = document.createElement("canvas");
+canvas.width = 960;
+canvas.height = 540;
+canvas.style.borderRadius = "16px";
+canvas.style.border = "2px solid rgba(255,255,255,0.12)";
+canvas.style.boxShadow = "0 30px 90px rgba(0,0,0,0.65)";
+canvas.style.background = "#070A12";
+wrap.appendChild(canvas);
+
+const hint = document.createElement("div");
+hint.style.fontSize = "14px";
+hint.style.color = "rgba(255,255,255,0.78)";
+hint.innerHTML =
+`Controls: <b>Space</b>/<b>↑</b>/<b>Click</b> = Jump/Flap • <b>R</b> Restart • <b>Esc</b> Menu`;
+wrap.appendChild(hint);
+
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+// ========================= SAFE STORAGE =========================
+const SafeStore = (() => {
+const mem = new Map();
+let ls = null;
+try {
+const k = "__nd_test__";
+window.localStorage.setItem(k, "1");
+window.localStorage.removeItem(k);
+ls = window.localStorage;
+} catch {
+ls = null;
+}
+return {
+get(key, fallback = null) {
+if (ls) {
+const v = ls.getItem(key);
+return v === null ? fallback : v;
+}
+return mem.has(key) ? mem.get(key) : fallback;
+},
+set(key, value) {
+if (ls) ls.setItem(key, String(value));
+else mem.set(key, String(value));
+}
+};
+})();
+
+// ========================= HELPERS =========================
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function roundRectPath(x, y, w, h, r) {
+const rr = Math.min(r, w / 2, h / 2);
+ctx.beginPath();
+ctx.moveTo(x + rr, y);
+ctx.arcTo(x + w, y, x + w, y + h, rr);
+ctx.arcTo(x + w, y + h, x, y + h, rr);
+ctx.arcTo(x, y + h, x, y, rr);
+ctx.arcTo(x, y, x + w, y, rr);
+ctx.closePath();
+}
+
+function glow(fn, color, blur, alpha = 1) {
+ctx.save();
+ctx.globalAlpha = alpha;
+ctx.shadowColor = color;
+ctx.shadowBlur = blur;
+fn();
+ctx.restore();
+}
+
+function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+// ========================= CONSTANTS =========================
+// You said level 1 too slow -> bump speed (still constant for all levels)
+const SPEED = 4.1;
+
+const ceilingY = 60;
+const groundY = Math.floor(H * 0.80);
+const MODE = { CUBE: "cube", UFO: "ufo" };
+
+const cubePhys = {
+gravity: 0.60,
+jumpVel: -8.9,
+maxFall: 17,
+holdBoost: -0.14,
+holdMax: 12
+};
+const ufoPhys = {
+gravity: 0.54,
+flapVel: -6.9,
+maxFall: 15
+};
+
+// ========================= CUSTOMIZE =========================
+const COLORS = [
+{ label: "Neon Mint", value: "mint", main: "rgba(0,255,190,0.95)", glow: "rgba(0,255,190,1)" },
+{ label: "Neon Pink", value: "pink", main: "rgba(255,120,200,0.95)", glow: "rgba(255,120,200,1)" },
+{ label: "Neon Blue", value: "blue", main: "rgba(120,190,255,0.95)", glow: "rgba(120,190,255,1)" },
+{ label: "Neon Gold", value: "gold", main: "rgba(255,220,90,0.95)", glow: "rgba(255,220,90,1)" },
+{ label: "Neon Purple", value: "purple", main: "rgba(170,120,255,0.95)", glow: "rgba(170,120,255,1)" },
+];
+
+const SKINS = {
+cube: [
+{ label: "Cube — Classic", value: "cubeClassic" },
+{ label: "Cube — Diamond", value: "cubeDiamond" },
+{ label: "Cube — Stripe", value: "cubeStripe" },
+],
+ufo: [
+{ label: "UFO — Rounded", value: "ufoRound" },
+{ label: "UFO — Sharp", value: "ufoSharp" },
+]
+};
+
+const LS = {
+color: "nd4_color",
+cubeSkin: "nd4_cubeSkin",
+ufoSkin: "nd4_ufoSkin",
+trail: "nd4_trail",
+customLevels: "nd4_custom_levels_v1"
+};
+
+let chosenColor = SafeStore.get(LS.color, "mint");
+let chosenCubeSkin = SafeStore.get(LS.cubeSkin, "cubeClassic");
+let chosenUfoSkin = SafeStore.get(LS.ufoSkin, "ufoRound");
+let trailOn = SafeStore.get(LS.trail, "1") === "1";
+
+function colorObj() {
+return COLORS.find(c => c.value === chosenColor) || COLORS[0];
+}
+function persist() {
+SafeStore.set(LS.color, chosenColor);
+SafeStore.set(LS.cubeSkin, chosenCubeSkin);
+SafeStore.set(LS.ufoSkin, chosenUfoSkin);
+SafeStore.set(LS.trail, trailOn ? "1" : "0");
+}
+
+// ========================= THEMES =========================
+const THEMES = {
+easy: { top:"#0A1022", bot:"#050611", accent:"rgba(0,255,190,1)", deco:"rgba(0,255,190,0.14)" },
+medium: { top:"#1A0D22", bot:"#070312", accent:"rgba(170,120,255,1)", deco:"rgba(170,120,255,0.16)" },
+hard: { top:"#201006", bot:"#080409", accent:"rgba(255,120,200,1)", deco:"rgba(255,120,200,0.16)" },
+custom: { top:"#0E1A10", bot:"#040A06", accent:"rgba(120,255,150,1)", deco:"rgba(120,255,150,0.14)" },
+};
+
+// ========================= LEVELS (MORE UNIQUE) =========================
+// NEW TYPES:
+// - mblock: moving block (sin up/down)
+// - saw: spinning circle hazard (hits on contact)
+const LEVELS = {
+easy: {
+name: "LEVEL 1 — EASY",
+theme: "easy",
+len: 7000,
+timeline: [
+// warmup
+{ t: 800, type: "spike", dir: 1, w: 34, h: 34 },
+{ t: 1150, type: "spike", dir: 1, w: 34, h: 34 },
+{ t: 1550, type: "pad", w: 48, h: 18 },
+
+// moving block intro (up/down)
+{ t: 2100, type: "mblock", w: 96, h: 56, amp: 70, period: 120 },
+{ t: 2600, type: "spike", dir: 1, w: 34, h: 34 },
+
+// saw corridor (ground saw then ceiling spike)
+{ t: 3100, type: "saw", r: 18, yOff: -20 },
+{ t: 3450, type: "spike", dir: -1, w: 34, h: 34 },
+
+// orb + block combo
+{ t: 4000, type: "orb", w: 28, h: 28, yOff: -130 },
+{ t: 4300, type: "block", w: 90, h: 58 },
+
+// portals give variety even in easy
+{ t: 4700, type: "portalUFO", w: 40, h: 130 },
+{ t: 5050, type: "orb", w: 28, h: 28, yOff: -175 }, // ufo ring
+{ t: 5450, type: "saw", r: 18, yOff: -120 }, // mid-air saw (ufo)
+{ t: 5800, type: "portalCube", w: 40, h: 130 },
+
+// finale: two moving blocks + spikes
+{ t: 6200, type: "mblock", w: 96, h: 56, amp: 60, period: 100 },
+{ t: 6520, type: "spike", dir: 1, w: 34, h: 34 },
+{ t: 6800, type: "mblock", w: 96, h: 56, amp: 80, period: 110 },
+]
+},
+
+medium: {
+name: "LEVEL 2 — MEDIUM",
+theme: "medium",
+len: 8600,
+timeline: [
+{ t: 700, type: "spike", dir: 1, w: 36, h: 36 },
+{ t: 1050, type: "spike", dir: -1, w: 36, h: 36 }, // ceiling mix
+{ t: 1500, type: "mblock", w: 100, h: 60, amp: 90, period: 120 },
+{ t: 2100, type: "pad", w: 48, h: 18 },
+{ t: 2550, type: "saw", r: 18, yOff: -25 },
+{ t: 2900, type: "block", w: 95, h: 62 },
+{ t: 3400, type: "orb", w: 28, h: 28, yOff: -150 },
+
+{ t: 3900, type: "portalUFO", w: 40, h: 130 },
+{ t: 4300, type: "saw", r: 18, yOff: -150 },
+{ t: 4700, type: "portalGrav", w: 40, h: 130 },
+{ t: 5150, type: "orb", w: 28, h: 28, yOff: -165 },
+{ t: 5600, type: "portalGrav", w: 40, h: 130 },
+{ t: 6100, type: "portalCube", w: 40, h: 130 },
+
+// moving blocks + ceiling spikes pattern
+{ t: 6600, type: "mblock", w: 110, h: 60, amp: 95, period: 100 },
+{ t: 7050, type: "spike", dir: -1, w: 36, h: 36 },
+{ t: 7550, type: "saw", r: 18, yOff: -40 },
+{ t: 8200, type: "spike", dir: 1, w: 36, h: 36 },
+]
+},
+
+hard: {
+name: "LEVEL 3 — HARD",
+theme: "hard",
+len: 9800,
+timeline: [
+// faster patterns
+{ t: 650, type: "spike", dir: 1, w: 36, h: 36 },
+{ t: 980, type: "spike", dir: -1, w: 36, h: 36 },
+{ t: 1300, type: "saw", r: 18, yOff: -30 },
+{ t: 1650, type: "mblock", w: 110, h: 66, amp: 110, period: 110 },
+{ t: 2150, type: "pad", w: 48, h: 18 },
+{ t: 2550, type: "spike", dir: 1, w: 36, h: 36 },
+{ t: 2900, type: "saw", r: 18, yOff: -150 },
+{ t: 3300, type: "block", w: 100, h: 70 },
+
+{ t: 3800, type: "portalUFO", w: 40, h: 130 },
+{ t: 4200, type: "portalGrav", w: 40, h: 130 },
+{ t: 4650, type: "saw", r: 18, yOff: -170 },
+{ t: 5050, type: "orb", w: 28, h: 28, yOff: -210 },
+{ t: 5450, type: "portalGrav", w: 40, h: 130 },
+{ t: 5900, type: "portalCube", w: 40, h: 130 },
+
+// nasty moving blocks end
+{ t: 6500, type: "mblock", w: 120, h: 70, amp: 120, period: 95 },
+{ t: 7000, type: "spike", dir: -1, w: 36, h: 36 },
+{ t: 7400, type: "mblock", w: 120, h: 70, amp: 140, period: 90 },
+{ t: 7900, type: "saw", r: 18, yOff: -40 },
+{ t: 8600, type: "spike", dir: 1, w: 36, h: 36 },
+{ t: 9200, type: "spike", dir: -1, w: 36, h: 36 },
+]
+}
+};
+
+// ========================= CUSTOM LEVELS =========================
+function loadCustomLevels() {
+try { return JSON.parse(SafeStore.get("nd4_custom_levels_v1", "[]") || "[]"); }
+catch { return []; }
+}
+function saveCustomLevels(list) {
+SafeStore.set("nd4_custom_levels_v1", JSON.stringify(list));
+}
+let customLevels = loadCustomLevels();
+let selectedCustomIndex = 0;
+
+// ========================= GAME STATE =========================
+let inMenu = true;
+let running = false;
+let paused = true;
+let dead = false;
+let won = false;
+
+let levelKey = "easy";
+let levelLen = LEVELS.easy.len;
+let timeline = LEVELS.easy.timeline.map(o => ({...o}));
+let levelTheme = THEMES.easy;
+
+let mode = MODE.CUBE;
+let gSign = 1;
+
+const p = { x: Math.floor(W * 0.22), y: 0, w: 44, h: 44, vy: 0, rot: 0, onSurface: true };
+
+let hold = false;
+let holdFrames = 0;
+
+let dist = 0;
+let idx = 0;
+let frame = 0;
+
+const objs = [];
+const particles = [];
+const trail = [];
+
+// Decor
+let starsFar = [], starsNear = [], pillars = [];
+function regenDecor() {
+starsFar = Array.from({ length: 70 }, () => ({
+x: Math.random() * W, y: Math.random() * (H - 110),
+s: 1 + Math.random() * 1.6, a: 0.06 + Math.random() * 0.16
+}));
+starsNear = Array.from({ length: 50 }, () => ({
+x: Math.random() * W, y: Math.random() * (H - 110),
+s: 1 + Math.random() * 2.3, a: 0.08 + Math.random() * 0.20
+}));
+pillars = [];
+for (let i = 0; i < 18; i++) {
+pillars.push({
+x: Math.random() * (W + 420),
+w: 14 + Math.random() * 30,
+h: 90 + Math.random() * 240,
+a: 0.10 + Math.random() * 0.18,
+z: 0.12 + Math.random() * 0.30,
+});
+}
+}
+
+function spawnParticles(x, y, n, c) {
+for (let i = 0; i < n; i++) {
+particles.push({
+x, y,
+vx: (Math.random() * 2 - 1) * 2.2,
+vy: -Math.random() * 2.2,
+life: 22 + Math.random() * 18,
+c
+});
+}
+}
+
+function pushTrail() {
+if (!trailOn) return;
+const col = colorObj().glow;
+trail.push({ x: p.x + p.w * 0.25, y: p.y + p.h * 0.5, life: 18, c: col });
+if (trail.length > 120) trail.shift();
+}
+
+// ========================= UI (MENU) =========================
+const overlay = document.createElement("div");
+overlay.style.position = "fixed";
+overlay.style.inset = "0";
+overlay.style.display = "grid";
+overlay.style.placeItems = "center";
+overlay.style.background = "radial-gradient(ellipse at top, rgba(90,160,255,0.18), rgba(0,0,0,0.86))";
+overlay.style.backdropFilter = "blur(6px)";
+body.appendChild(overlay);
+
+const panel = document.createElement("div");
+panel.style.width = "min(1020px, 96vw)";
+panel.style.borderRadius = "20px";
+panel.style.border = "1px solid rgba(255,255,255,0.16)";
+panel.style.background = "rgba(10,12,18,0.68)";
+panel.style.boxShadow = "0 40px 120px rgba(0,0,0,0.70)";
+panel.style.display = "grid";
+panel.style.gridTemplateColumns = "260px 1fr";
+panel.style.overflow = "hidden";
+overlay.appendChild(panel);
+
+const side = document.createElement("div");
+side.style.padding = "14px";
+side.style.display = "grid";
+side.style.gap = "10px";
+side.style.borderRight = "1px solid rgba(255,255,255,0.10)";
+panel.appendChild(side);
+
+const logo = document.createElement("div");
+logo.textContent = "NEON DASH";
+logo.style.fontWeight = "950";
+logo.style.letterSpacing = "0.14em";
+logo.style.color = "rgba(255,255,255,0.92)";
+logo.style.fontSize = "18px";
+side.appendChild(logo);
+
+function mkBtn(text, onClick, primary = false) {
+const b = document.createElement("button");
+b.textContent = text;
+b.style.cursor = "pointer";
+b.style.borderRadius = "14px";
+b.style.padding = "12px 12px";
+b.style.fontWeight = "900";
+b.style.border = primary ? "1px solid rgba(0,255,190,0.35)" : "1px solid rgba(255,255,255,0.18)";
+b.style.background = primary ? "rgba(0,255,190,0.12)" : "rgba(255,255,255,0.06)";
+b.style.color = "rgba(255,255,255,0.92)";
+b.onmouseenter = () => b.style.background = primary ? "rgba(0,255,190,0.16)" : "rgba(255,255,255,0.10)";
+b.onmouseleave = () => b.style.background = primary ? "rgba(0,255,190,0.12)" : "rgba(255,255,255,0.06)";
+b.onclick = onClick;
+return b;
+}
+
+const content = document.createElement("div");
+content.style.padding = "14px";
+content.style.display = "grid";
+content.style.gap = "12px";
+panel.appendChild(content);
+
+const contentTitle = document.createElement("div");
+contentTitle.style.fontWeight = "950";
+contentTitle.style.color = "rgba(255,255,255,0.90)";
+contentTitle.style.fontSize = "18px";
+content.appendChild(contentTitle);
+
+const contentBody = document.createElement("div");
+contentBody.style.display = "grid";
+contentBody.style.gap = "12px";
+content.appendChild(contentBody);
+
+const tabLevels = mkBtn("Levels", () => setMenuTab("levels"), true);
+const tabCustomize = mkBtn("Customize", () => setMenuTab("customize"));
+const tabCreator = mkBtn("Level Creator", () => setMenuTab("creator"));
+side.append(tabLevels, tabCustomize, tabCreator);
+
+const sideHint = document.createElement("div");
+sideHint.style.marginTop = "6px";
+sideHint.style.color = "rgba(255,255,255,0.65)";
+sideHint.style.fontSize = "12px";
+sideHint.innerHTML = `Tip: <b>Esc</b> always returns to this menu.`;
+side.appendChild(sideHint);
+
+function setActiveSide(which) {
+const map = { levels: tabLevels, customize: tabCustomize, creator: tabCreator };
+Object.entries(map).forEach(([k, btn]) => {
+const on = (k === which);
+btn.style.boxShadow = on ? "0 0 0 2px rgba(0,255,190,0.18) inset" : "none";
+btn.style.border = on ? "1px solid rgba(0,255,190,0.30)" : "1px solid rgba(255,255,255,0.18)";
+btn.style.background = on ? "rgba(0,255,190,0.14)" : "rgba(255,255,255,0.06)";
+});
+}
+
+let menuTab = "levels";
+function setMenuTab(which) {
+menuTab = which;
+setActiveSide(which);
+renderMenuTab();
+}
+
+// ========================= BIG LEVEL TAB BUTTON =========================
+function mkBigTab(title, desc, key, themeName) {
+const theme = THEMES[themeName] || THEMES.easy;
+
+const btn = document.createElement("button");
+btn.style.cursor = "pointer";
+btn.style.borderRadius = "18px";
+btn.style.border = "1px solid rgba(255,255,255,0.16)";
+btn.style.padding = "16px";
+btn.style.textAlign = "left";
+btn.style.background =
+`linear-gradient(180deg, rgba(255,255,255,0.06), rgba(255,255,255,0.03))`;
+btn.style.color = "rgba(255,255,255,0.92)";
+btn.style.display = "grid";
+btn.style.gap = "10px";
+
+btn.onmouseenter = () => {
+btn.style.transform = "translateY(-1px)";
+btn.style.boxShadow = "0 18px 50px rgba(0,0,0,0.55)";
+btn.style.border = `1px solid rgba(255,255,255,0.22)`;
+};
+btn.onmouseleave = () => {
+btn.style.transform = "translateY(0px)";
+btn.style.boxShadow = "none";
+btn.style.border = `1px solid rgba(255,255,255,0.16)`;
+};
+
+const top = document.createElement("div");
+top.style.display = "flex";
+top.style.justifyContent = "space-between";
+top.style.alignItems = "center";
+top.style.gap = "12px";
+
+const t = document.createElement("div");
+t.textContent = title;
+t.style.fontWeight = "950";
+t.style.fontSize = "18px";
+t.style.letterSpacing = "0.06em";
+
+const badge = document.createElement("div");
+badge.textContent = "PLAY";
+badge.style.fontWeight = "950";
+badge.style.fontSize = "12px";
+badge.style.letterSpacing = "0.16em";
+badge.style.padding = "8px 10px";
+badge.style.borderRadius = "999px";
+badge.style.border = `1px solid ${theme.accent.replace("1)", "0.35)")}`;
+badge.style.background = theme.accent.replace("1)", "0.12)");
+badge.style.color = "rgba(255,255,255,0.92)";
+
+top.appendChild(t);
+top.appendChild(badge);
+
+const d = document.createElement("div");
+d.textContent = desc;
+d.style.color = "rgba(255,255,255,0.70)";
+d.style.fontSize = "13px";
+
+btn.appendChild(top);
+btn.appendChild(d);
+
+btn.onclick = () => startLevel(key);
+return btn;
+}
+
+// ========================= MENU TABS =========================
+const creatorState = {
+tool: "spike",
+dir: 1,
+scrollT: 0,
+windowT: 2600,
+timeline: []
+};
+
+function mkSelect(label, options, getVal, setVal) {
+const box = document.createElement("div");
+box.style.display = "grid";
+box.style.gap = "6px";
+
+const l = document.createElement("div");
+l.textContent = label;
+l.style.color = "rgba(255,255,255,0.76)";
+l.style.fontSize = "13px";
+l.style.fontWeight = "900";
+box.appendChild(l);
+
+const sel = document.createElement("select");
+sel.style.padding = "12px 12px";
+sel.style.borderRadius = "14px";
+sel.style.border = "1px solid rgba(255,255,255,0.18)";
+sel.style.background = "rgba(255,255,255,0.05)";
+sel.style.color = "rgba(255,255,255,0.92)";
+options.forEach(opt => {
+const o = document.createElement("option");
+o.value = opt.value;
+o.textContent = opt.label;
+sel.appendChild(o);
+});
+sel.value = getVal();
+sel.onchange = () => { setVal(sel.value); persist(); renderMenuTab(); };
+box.appendChild(sel);
+return box;
+}
+
+function mkToggle(label, getVal, setVal) {
+const box = document.createElement("div");
+box.style.display = "grid";
+box.style.gap = "6px";
+
+const l = document.createElement("div");
+l.textContent = label;
+l.style.color = "rgba(255,255,255,0.76)";
+l.style.fontSize = "13px";
+l.style.fontWeight = "900";
+box.appendChild(l);
+
+const b = mkBtn(getVal() ? "ON" : "OFF", () => {
+setVal(!getVal());
+persist();
+renderMenuTab();
+}, true);
+
+box.appendChild(b);
+return box;
+}
+
+function renderMenuTab() {
+contentBody.innerHTML = "";
+
+if (menuTab === "levels") {
+contentTitle.textContent = "Choose a Level";
+
+contentBody.appendChild(mkBigTab("LEVEL 1 — EASY", "Now faster + moving blocks + saws.", "easy", "easy"));
+contentBody.appendChild(mkBigTab("LEVEL 2 — MEDIUM", "Ceiling spikes + moving stuff + portals.", "medium", "medium"));
+contentBody.appendChild(mkBigTab("LEVEL 3 — HARD", "Tighter patterns + more hazards.", "hard", "hard"));
+
+const customWrap = document.createElement("div");
+customWrap.style.display = "grid";
+customWrap.style.gap = "10px";
+customWrap.style.padding = "14px";
+customWrap.style.borderRadius = "18px";
+customWrap.style.border = "1px solid rgba(255,255,255,0.16)";
+customWrap.style.background = "rgba(255,255,255,0.05)";
+contentBody.appendChild(customWrap);
+
+const row = document.createElement("div");
+row.style.display = "grid";
+row.style.gridTemplateColumns = "1fr auto";
+row.style.gap = "10px";
+customWrap.appendChild(row);
+
+const t = document.createElement("div");
+t.textContent = "LEVEL 4 — CUSTOM";
+t.style.fontWeight = "950";
+t.style.fontSize = "18px";
+t.style.letterSpacing = "0.06em";
+row.appendChild(t);
+
+row.appendChild(mkBtn("Open Creator", () => setMenuTab("creator"), true));
+
+const pickRow = document.createElement("div");
+pickRow.style.display = "grid";
+pickRow.style.gridTemplateColumns = "1fr auto";
+pickRow.style.gap = "10px";
+customWrap.appendChild(pickRow);
+
+const sel = document.createElement("select");
+sel.style.padding = "12px 12px";
+sel.style.borderRadius = "14px";
+sel.style.border = "1px solid rgba(255,255,255,0.18)";
+sel.style.background = "rgba(255,255,255,0.05)";
+sel.style.color = "rgba(255,255,255,0.92)";
+pickRow.appendChild(sel);
+
+const playBtn = mkBtn("PLAY CUSTOM", () => startLevel("custom"), true);
+pickRow.appendChild(playBtn);
+
+sel.innerHTML = "";
+if (!customLevels.length) {
+const o = document.createElement("option");
+o.textContent = "(no saved custom levels yet)";
+sel.appendChild(o);
+playBtn.disabled = true;
+playBtn.style.opacity = "0.55";
+} else {
+customLevels.forEach((lv) => {
+const o = document.createElement("option");
+o.textContent = lv.name || "Untitled";
+sel.appendChild(o);
+});
+sel.selectedIndex = clamp(selectedCustomIndex, 0, customLevels.length - 1);
+}
+sel.onchange = () => {
+selectedCustomIndex = sel.selectedIndex;
+playBtn.disabled = !customLevels.length;
+playBtn.style.opacity = customLevels.length ? "1" : "0.55";
+};
+
+} else if (menuTab === "customize") {
+contentTitle.textContent = "Customize";
+
+const box = document.createElement("div");
+box.style.borderRadius = "16px";
+box.style.border = "1px solid rgba(255,255,255,0.16)";
+box.style.background = "rgba(255,255,255,0.05)";
+box.style.padding = "14px";
+box.style.display = "grid";
+box.style.gap = "12px";
+contentBody.appendChild(box);
+
+const row = document.createElement("div");
+row.style.display = "grid";
+row.style.gridTemplateColumns = "1fr 1fr";
+row.style.gap = "12px";
+box.appendChild(row);
+
+row.appendChild(mkSelect("Character Color", COLORS, () => chosenColor, v => chosenColor = v));
+row.appendChild(mkToggle("Trail", () => trailOn, v => trailOn = v));
+row.appendChild(mkSelect("Cube Skin", SKINS.cube, () => chosenCubeSkin, v => chosenCubeSkin = v));
+row.appendChild(mkSelect("UFO Skin", SKINS.ufo, () => chosenUfoSkin, v => chosenUfoSkin = v));
+
+} else {
+contentTitle.textContent = "Level Creator (Simple)";
+
+const box = document.createElement("div");
+box.style.borderRadius = "16px";
+box.style.border = "1px solid rgba(255,255,255,0.16)";
+box.style.background = "rgba(255,255,255,0.05)";
+box.style.padding = "14px";
+box.style.display = "grid";
+box.style.gap = "12px";
+contentBody.appendChild(box);
+
+const info = document.createElement("div");
+info.style.color = "rgba(255,255,255,0.72)";
+info.style.fontSize = "13px";
+info.innerHTML =
+`Click to place items. <b>Shift+Click</b> removes nearest. Then <b>Save</b>. (Creator doesn’t preview moving blocks yet.)`;
+box.appendChild(info);
+
+const toolRow = document.createElement("div");
+toolRow.style.display = "flex";
+toolRow.style.flexWrap = "wrap";
+toolRow.style.gap = "8px";
+box.appendChild(toolRow);
+
+const tools = [
+["spike", "Spike"],
+["pad", "Jump Pad"],
+["orb", "Jump Orb"],
+["block", "Block"],
+["portalUFO", "UFO Portal"],
+["portalCube", "Cube Portal"],
+["portalGrav", "Gravity Portal"],
+["saw", "Saw"],
+];
+
+function toolButton(key, label) {
+const on = creatorState.tool === key;
+const b = mkBtn(label, () => { creatorState.tool = key; renderMenuTab(); }, on);
+b.style.padding = "10px 12px";
+return b;
+}
+tools.forEach(([k, l]) => toolRow.appendChild(toolButton(k, l)));
+
+const opts = document.createElement("div");
+opts.style.display = "flex";
+opts.style.gap = "8px";
+opts.style.flexWrap = "wrap";
+box.appendChild(opts);
+
+const dirBtn = mkBtn(`Spike Dir: ${creatorState.dir === 1 ? "UP" : "DOWN"}`, () => {
+creatorState.dir *= -1;
+renderMenuTab();
+});
+dirBtn.style.padding = "10px 12px";
+opts.appendChild(dirBtn);
+
+const editorCanvas = document.createElement("canvas");
+editorCanvas.width = 820;
+editorCanvas.height = 240;
+editorCanvas.style.width = "100%";
+editorCanvas.style.borderRadius = "14px";
+editorCanvas.style.border = "1px solid rgba(255,255,255,0.12)";
+box.appendChild(editorCanvas);
+
+const ec = editorCanvas.getContext("2d");
+const theme = THEMES.custom;
+const bg = ec.createLinearGradient(0, 0, 0, editorCanvas.height);
+bg.addColorStop(0, theme.top);
+bg.addColorStop(1, theme.bot);
+ec.fillStyle = bg;
+ec.fillRect(0, 0, editorCanvas.width, editorCanvas.height);
+
+const gy = editorCanvas.height * 0.80;
+ec.globalAlpha = 0.22;
+ec.strokeStyle = theme.accent;
+ec.lineWidth = 2;
+ec.beginPath(); ec.moveTo(0, gy); ec.lineTo(editorCanvas.width, gy); ec.stroke();
+ec.globalAlpha = 1;
+
+const toT = (x) => Math.round((x / editorCanvas.width) * 2600);
+
+// draw items (simple)
+for (const o of creatorState.timeline) {
+const x = (o.t / 2600) * editorCanvas.width;
+if (o.type === "spike") {
+ec.save();
+ec.fillStyle = "rgba(255,80,130,0.95)";
+ec.beginPath();
+const baseY = (o.dir === 1) ? gy : 18;
+const tipY = (o.dir === 1) ? baseY - 18 : baseY + 18;
+ec.moveTo(x, baseY);
+ec.lineTo(x + 9, tipY);
+ec.lineTo(x + 18, baseY);
+ec.closePath();
+ec.fill();
+ec.restore();
+} else if (o.type === "block") {
+ec.fillStyle = "rgba(120,190,255,0.85)";
+ec.fillRect(x, gy - 40, 30, 40);
+} else if (o.type === "pad") {
+ec.fillStyle = "rgba(255,220,90,0.95)";
+ec.fillRect(x, gy - 12, 26, 12);
+} else if (o.type === "orb") {
+ec.fillStyle = "rgba(170,120,255,0.95)";
+ec.beginPath();
+ec.arc(x + 10, gy - 40, 8, 0, Math.PI * 2);
+ec.fill();
+} else if (o.type === "saw") {
+ec.fillStyle = "rgba(255,120,200,0.95)";
+ec.beginPath();
+ec.arc(x + 10, gy - 30, 9, 0, Math.PI * 2);
+ec.fill();
+} else {
+ec.fillStyle = "rgba(0,255,190,0.85)";
+ec.fillRect(x, gy - 70, 8, 70);
+}
+}
+
+editorCanvas.onmousedown = (ev) => {
+const r = editorCanvas.getBoundingClientRect();
+const x = (ev.clientX - r.left) * (editorCanvas.width / r.width);
+const t = clamp(toT(x), 0, 2600);
+
+if (ev.shiftKey) {
+if (!creatorState.timeline.length) return;
+let bestI = 0, bestD = Infinity;
+for (let i = 0; i < creatorState.timeline.length; i++) {
+const d = Math.abs(creatorState.timeline[i].t - t);
+if (d < bestD) { bestD = d; bestI = i; }
+}
+if (bestD < 160) creatorState.timeline.splice(bestI, 1);
+renderMenuTab();
+return;
+}
+
+const tool = creatorState.tool;
+if (tool === "spike") creatorState.timeline.push({ t, type:"spike", dir: creatorState.dir, w:34, h:34 });
+else if (tool === "pad") creatorState.timeline.push({ t, type:"pad", w:48, h:18 });
+else if (tool === "orb") creatorState.timeline.push({ t, type:"orb", w:28, h:28, yOff:-120 });
+else if (tool === "block") creatorState.timeline.push({ t, type:"block", w:90, h:60 });
+else if (tool === "saw") creatorState.timeline.push({ t, type:"saw", r:18, yOff:-30 });
+else creatorState.timeline.push({ t, type: tool, w:40, h:130 });
+
+renderMenuTab();
+};
+
+const saveRow = document.createElement("div");
+saveRow.style.display = "grid";
+saveRow.style.gridTemplateColumns = "1fr auto auto";
+saveRow.style.gap = "10px";
+box.appendChild(saveRow);
+
+const nameInput = document.createElement("input");
+nameInput.placeholder = "Custom level name";
+nameInput.style.padding = "12px 12px";
+nameInput.style.borderRadius = "14px";
+nameInput.style.border = "1px solid rgba(255,255,255,0.18)";
+nameInput.style.background = "rgba(255,255,255,0.05)";
+nameInput.style.color = "rgba(255,255,255,0.92)";
+saveRow.appendChild(nameInput);
+
+const saveBtn = mkBtn("Save", () => {
+const nm = (nameInput.value || "Untitled").trim();
+const cleaned = creatorState.timeline.slice().sort((a,b)=>a.t-b.t).map(o => ({...o}));
+customLevels.push({ name: nm, timeline: cleaned, len: 9000 });
+saveCustomLevels(customLevels);
+selectedCustomIndex = customLevels.length - 1;
+setMenuTab("levels");
+}, true);
+saveRow.appendChild(saveBtn);
+
+const clearBtn = mkBtn("Clear", () => {
+creatorState.timeline = [];
+renderMenuTab();
+});
+saveRow.appendChild(clearBtn);
+}
+}
+
+// ========================= LEVEL LOADING =========================
+function setLevel(key) {
+levelKey = key;
+
+if (key === "custom") {
+const pack = customLevels[selectedCustomIndex];
+timeline = pack ? pack.timeline.map(o => ({...o})) : [];
+levelLen = pack?.len || 9000;
+levelTheme = THEMES.custom;
+} else {
+timeline = LEVELS[key].timeline.map(o => ({...o}));
+levelLen = LEVELS[key].len;
+levelTheme = THEMES[LEVELS[key].theme] || THEMES.easy;
+}
+regenDecor();
+}
+
+// ========================= SPAWN =========================
+function spawnFromTimeline() {
+while (idx < timeline.length && dist + (W + 220) >= timeline[idx].t) {
+const e = timeline[idx];
+const x = W + 220 + (e.t - dist);
+
+if (e.type === "spike") {
+objs.push({ type: "spike", x, w: e.w || 34, h: e.h || 34, dir: e.dir ?? 1 });
+} else if (e.type === "block") {
+const y = groundY - (e.h || 60);
+objs.push({ type: "block", x, y, w: e.w || 90, h: e.h || 60 });
+} else if (e.type === "mblock") {
+// moving block starts at ground height but oscillates
+const baseY = groundY - (e.h || 56) - 10;
+objs.push({
+type: "mblock",
+x,
+baseY,
+y: baseY,
+w: e.w || 96,
+h: e.h || 56,
+amp: e.amp ?? 80,
+period: e.period ?? 120,
+phase: Math.random() * 999
+});
+} else if (e.type === "pad") {
+objs.push({ type: "pad", x, y: groundY - (e.h || 18), w: e.w || 48, h: e.h || 18 });
+} else if (e.type === "orb") {
+const y = groundY + (e.yOff ?? -120);
+objs.push({ type: "orb", x, y, w: e.w || 28, h: e.h || 28, used: false });
+} else if (e.type === "saw") {
+const y = groundY + (e.yOff ?? -40);
+objs.push({ type: "saw", x, y, r: e.r || 18, rot: 0 });
+} else if (e.type === "portalUFO") {
+objs.push({ type: "portalUFO", x, y: groundY - (e.h || 130), w: e.w || 40, h: e.h || 130 });
+} else if (e.type === "portalCube") {
+objs.push({ type: "portalCube", x, y: groundY - (e.h || 130), w: e.w || 40, h: e.h || 130 });
+} else if (e.type === "portalGrav") {
+objs.push({ type: "portalGrav", x, y: groundY - (e.h || 130), w: e.w || 40, h: e.h || 130 });
+}
+idx++;
+}
+}
+
+// ========================= COLLISION =========================
+function playerBox() {
+const pad = 7;
+return { x: p.x + pad, y: p.y + pad, w: p.w - pad * 2, h: p.h - pad * 2 };
+}
+
+function hitSpike(pb, o) {
+const baseY = (o.dir === 1) ? groundY : ceilingY;
+const boxY = (o.dir === 1) ? (baseY - o.h) : baseY;
+if (!rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, boxY, o.w, o.h)) return false;
+
+const ax = o.x, ay = baseY;
+const bx = o.x + o.w / 2, by = (o.dir === 1) ? (baseY - o.h) : (baseY + o.h);
+const cx = o.x + o.w, cy = baseY;
+
+const pts = [
+{ x: pb.x, y: pb.y + pb.h },
+{ x: pb.x + pb.w, y: pb.y + pb.h },
+{ x: pb.x + pb.w / 2, y: pb.y + pb.h / 2 },
+{ x: pb.x + pb.w / 2, y: pb.y },
+];
+
+function sign(px, py, x1, y1, x2, y2) {
+return (px - x2) * (y1 - y2) - (x1 - x2) * (py - y2);
+}
+function inTri(px, py) {
+const d1 = sign(px, py, ax, ay, bx, by);
+const d2 = sign(px, py, bx, by, cx, cy);
+const d3 = sign(px, py, cx, cy, ax, ay);
+const hasNeg = (d1 < 0) || (d2 < 0) || (d3 < 0);
+const hasPos = (d1 > 0) || (d2 > 0) || (d3 > 0);
+return !(hasNeg && hasPos);
+}
+return pts.some(pt => inTri(pt.x, pt.y));
+}
+
+function circleHitsRect(cx, cy, r, rx, ry, rw, rh) {
+const x = clamp(cx, rx, rx + rw);
+const y = clamp(cy, ry, ry + rh);
+const dx = cx - x;
+const dy = cy - y;
+return (dx * dx + dy * dy) <= r * r;
+}
+
+// ========================= GAME FLOW =========================
+function resetRun() {
+paused = false;
+dead = false;
+won = false;
+running = true;
+
+dist = 0;
+idx = 0;
+frame = 0;
+objs.length = 0;
+particles.length = 0;
+trail.length = 0;
+
+mode = MODE.CUBE;
+gSign = 1;
+
+p.y = groundY - p.h;
+p.vy = 0;
+p.rot = 0;
+p.onSurface = true;
+
+hold = false;
+holdFrames = 0;
+
+spawnFromTimeline();
+}
+
+function startLevel(key) {
+setLevel(key);
+inMenu = false;
+overlay.style.display = "none";
+resetRun();
+}
+
+function backToMenu() {
+inMenu = true;
+overlay.style.display = "grid";
+running = false;
+paused = true;
+dead = false;
+won = false;
+setMenuTab("levels");
+}
+
+// ========================= INPUT ACTION =========================
+function doAction() {
+if (!running || paused || dead || won) return;
+
+if (mode === MODE.CUBE) {
+if (p.onSurface) {
+p.vy = cubePhys.jumpVel * gSign;
+p.onSurface = false;
+holdFrames = 0;
+spawnParticles(p.x + p.w * 0.25, p.y + p.h * 0.8, 8, colorObj().glow);
+}
+} else {
+p.vy = ufoPhys.flapVel * gSign;
+spawnParticles(p.x + p.w * 0.2, p.y + p.h * 0.5, 6, "rgba(255,120,200,1)");
+}
+}
+
+// ========================= UPDATE =========================
+function applyPhysics() {
+if (mode === MODE.CUBE) {
+if (hold && holdFrames < cubePhys.holdMax && !p.onSurface && (p.vy * gSign) < 0) {
+p.vy += cubePhys.holdBoost * gSign;
+holdFrames++;
+}
+
+p.vy += cubePhys.gravity * gSign;
+p.vy = clamp(p.vy, -30, cubePhys.maxFall);
+p.y += p.vy;
+
+if (gSign === 1) {
+if (p.y + p.h >= groundY) { p.y = groundY - p.h; p.vy = 0; p.onSurface = true; }
+else p.onSurface = false;
+if (p.y <= ceilingY) dead = true;
+} else {
+if (p.y <= ceilingY) { p.y = ceilingY; p.vy = 0; p.onSurface = true; }
+else p.onSurface = false;
+if (p.y + p.h >= groundY) dead = true;
+}
+
+if (!p.onSurface) p.rot += 0.11 * gSign;
+else {
+const q = Math.PI / 2;
+const target = Math.round(p.rot / q) * q;
+p.rot = lerp(p.rot, target, 0.3);
+}
+} else {
+p.vy += ufoPhys.gravity * gSign;
+p.vy = clamp(p.vy, -30, ufoPhys.maxFall);
+p.y += p.vy;
+if (p.y <= ceilingY || p.y + p.h >= groundY) dead = true;
+p.rot = lerp(p.rot, (p.vy * 0.05), 0.25);
+}
+}
+
+function update() {
+frame++;
+
+for (const s of particles) { s.x += s.vx; s.y += s.vy; s.vy += 0.16; s.life -= 1; }
+while (particles.length && particles[0].life <= 0) particles.shift();
+
+for (const t of trail) t.life -= 1;
+while (trail.length && trail[0].life <= 0) trail.shift();
+
+if (!running || paused || inMenu || dead || won) return;
+
+dist += SPEED;
+if (trailOn) pushTrail();
+
+spawnFromTimeline();
+
+for (const o of objs) {
+o.x -= SPEED;
+
+// animate moving blocks + saw spin
+if (o.type === "mblock") {
+const tt = (frame + o.phase) / (o.period || 120);
+o.y = o.baseY - Math.sin(tt * Math.PI * 2) * (o.amp || 80);
+}
+if (o.type === "saw") o.rot += 0.18;
+}
+
+while (objs.length && (objs[0].x + (objs[0].w || objs[0].r * 2 || 0)) < -240) objs.shift();
+
+applyPhysics();
+
+if (dead) {
+spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 18, "rgba(255,80,130,1)");
+return;
+}
+
+if (dist >= levelLen) {
+won = true;
+spawnParticles(p.x + p.w / 2, p.y + p.h / 2, 26, "rgba(0,255,190,1)");
+return;
+}
+
+const pb = playerBox();
+
+for (const o of objs) {
+if (o.type === "spike") {
+if (hitSpike(pb, o)) { dead = true; spawnParticles(p.x + p.w/2, p.y + p.h/2, 18, "rgba(255,80,130,1)"); break; }
+} else if (o.type === "block" || o.type === "mblock") {
+const ox = o.x, oy = o.y, ow = o.w, oh = o.h;
+if (rectsOverlap(pb.x, pb.y, pb.w, pb.h, ox, oy, ow, oh)) {
+if (mode === MODE.CUBE) {
+const prevY = pb.y - p.vy;
+const top = oy;
+if (prevY + pb.h <= top + 6 && p.vy >= 0) {
+p.y = top - p.h; p.vy = 0; p.onSurface = true;
+spawnParticles(p.x + p.w/2, top, 6, colorObj().glow);
+} else {
+dead = true;
+spawnParticles(p.x + p.w/2, p.y + p.h/2, 18, "rgba(255,80,130,1)");
+break;
+}
+} else {
+dead = true;
+spawnParticles(p.x + p.w/2, p.y + p.h/2, 18, "rgba(255,80,130,1)");
+break;
+}
+}
+} else if (o.type === "pad") {
+if (mode === MODE.CUBE && rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, o.y, o.w, o.h)) {
+const prevY = pb.y - p.vy;
+if (prevY + pb.h <= o.y + 8 && p.vy >= 0) {
+p.vy = cubePhys.jumpVel * 1.08 * gSign;
+p.onSurface = false;
+holdFrames = 0;
+spawnParticles(o.x + o.w/2, o.y, 14, "rgba(255,220,90,1)");
+}
+}
+} else if (o.type === "orb" && !o.used) {
+if (rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, o.y, o.w, o.h) && hold) {
+o.used = true;
+if (mode === MODE.CUBE) {
+p.vy = cubePhys.jumpVel * 1.05 * gSign;
+p.onSurface = false;
+holdFrames = 0;
+} else {
+p.vy = ufoPhys.flapVel * 1.25 * gSign;
+}
+spawnParticles(o.x + o.w/2, o.y + o.h/2, 14, "rgba(170,120,255,1)");
+}
+} else if (o.type === "saw") {
+if (circleHitsRect(o.x, o.y, o.r, pb.x, pb.y, pb.w, pb.h)) {
+dead = true;
+spawnParticles(p.x + p.w/2, p.y + p.h/2, 18, "rgba(255,80,130,1)");
+break;
+}
+} else if (o.type === "portalUFO") {
+if (rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, o.y, o.w, o.h) && mode !== MODE.UFO) {
+mode = MODE.UFO; p.vy = 0;
+spawnParticles(o.x + o.w/2, o.y + o.h/2, 18, "rgba(120,210,255,1)");
+}
+} else if (o.type === "portalCube") {
+if (rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, o.y, o.w, o.h) && mode !== MODE.CUBE) {
+mode = MODE.CUBE; p.y = clamp(p.y, ceilingY+8, groundY - p.h - 8); p.vy = 0;
+spawnParticles(o.x + o.w/2, o.y + o.h/2, 18, "rgba(0,255,190,1)");
+}
+} else if (o.type === "portalGrav") {
+if (rectsOverlap(pb.x, pb.y, pb.w, pb.h, o.x, o.y, o.w, o.h)) {
+gSign *= -1;
+p.vy *= -0.4;
+spawnParticles(o.x + o.w/2, o.y + o.h/2, 20, "rgba(255,220,90,1)");
+}
+}
+}
+}
+
+// ========================= DRAW =========================
+function drawStars(layer, parallax) {
+for (const st of layer) {
+const x = (st.x - dist * parallax) % (W + 50);
+const xx = x < 0 ? x + (W + 50) : x;
+ctx.globalAlpha = st.a;
+ctx.fillStyle = "white";
+ctx.fillRect(xx, st.y, st.s, st.s);
+}
+ctx.globalAlpha = 1;
+}
+
+function drawDecor() {
+for (const pl of pillars) {
+const x = (pl.x - dist * (0.28 + pl.z)) % (W + 420);
+const xx = x < -60 ? x + (W + 420) : x;
+const y = groundY - pl.h;
+ctx.save();
+ctx.globalAlpha = pl.a;
+ctx.fillStyle = levelTheme.deco;
+ctx.fillRect(xx, y, pl.w, pl.h);
+ctx.restore();
+}
+}
+
+function drawProgress() {
+const pct = clamp(dist / levelLen, 0, 1);
+const barW = 320, barH = 10;
+const x = W - barW - 18, y = 18;
+
+ctx.save();
+ctx.globalAlpha = 0.9;
+ctx.fillStyle = "rgba(255,255,255,0.10)";
+roundRectPath(x, y, barW, barH, 8);
+ctx.fill();
+
+glow(() => {
+ctx.fillStyle = levelTheme.accent;
+roundRectPath(x, y, Math.max(8, barW * pct), barH, 8);
+ctx.fill();
+}, levelTheme.accent, 18, 0.65);
+
+ctx.restore();
+
+ctx.fillStyle = "rgba(255,255,255,0.92)";
+ctx.font = "14px system-ui, Segoe UI, Arial";
+ctx.textAlign = "right";
+ctx.fillText(`${Math.floor(pct * 100)}%`, W - 18, 46);
+ctx.textAlign = "left";
+}
+
+function drawPlayer() {
+const col = colorObj();
+ctx.save();
+const cx = p.x + p.w / 2;
+const cy = p.y + p.h / 2;
+ctx.translate(cx, cy);
+
+if (mode === MODE.CUBE) {
+ctx.rotate(p.rot);
+glow(() => {
+ctx.fillStyle = col.main;
+ctx.fillRect(-p.w/2, -p.h/2, p.w, p.h);
+
+if (chosenCubeSkin === "cubeDiamond") {
+ctx.globalAlpha = 0.25;
+ctx.fillStyle = "white";
+ctx.beginPath();
+ctx.moveTo(-p.w/2, 0);
+ctx.lineTo(0, -p.h/2);
+ctx.lineTo(p.w/2, 0);
+ctx.lineTo(0, p.h/2);
+ctx.closePath();
+ctx.fill();
+ctx.globalAlpha = 1;
+} else if (chosenCubeSkin === "cubeStripe") {
+ctx.globalAlpha = 0.22;
+ctx.fillStyle = "white";
+ctx.fillRect(-p.w/2 + 6, -p.h/2, 6, p.h);
+ctx.fillRect(p.w/2 - 12, -p.h/2, 6, p.h);
+ctx.globalAlpha = 1;
+}
+}, col.glow, 26, 1);
+
+ctx.globalAlpha = 0.14;
+ctx.fillStyle = "white";
+ctx.fillRect(-p.w/2+9, -p.h/2+9, p.w-18, p.h-18);
+
+} else {
+ctx.rotate(p.rot);
+const uCol = "rgba(255,120,200,0.95)";
+const uGlow = "rgba(255,120,200,1)";
+glow(() => {
+ctx.fillStyle = uCol;
+if (chosenUfoSkin === "ufoRound") {
+roundRectPath(-p.w/2, -p.h/2+6, p.w, p.h-12, 14);
+ctx.fill();
+} else {
+ctx.beginPath();
+ctx.moveTo(-p.w/2, -p.h/2 + 10);
+ctx.lineTo(p.w/2, -p.h/2 + 6);
+ctx.lineTo(p.w/2 - 6, p.h/2 - 10);
+ctx.lineTo(-p.w/2 + 6, p.h/2 - 6);
+ctx.closePath();
+ctx.fill();
+}
+}, uGlow, 24, 1);
+
+ctx.globalAlpha = 0.18;
+ctx.fillStyle = "white";
+roundRectPath(-p.w/2+10, -p.h/2+16, p.w-20, p.h-32, 12);
+ctx.fill();
+}
+
+ctx.restore();
+ctx.globalAlpha = 1;
+}
+
+// On-screen Menu button
+let menuBtnRect = { bx:0, by:0, bw:0, bh:0 };
+function drawMenuButton() {
+const bx = 16, by = 44, bw = 112, bh = 30;
+ctx.save();
+ctx.globalAlpha = 0.92;
+ctx.fillStyle = "rgba(255,255,255,0.10)";
+roundRectPath(bx, by, bw, bh, 10);
+ctx.fill();
+ctx.strokeStyle = "rgba(255,255,255,0.20)";
+ctx.stroke();
+ctx.fillStyle = "rgba(255,255,255,0.88)";
+ctx.font = "13px system-ui, Segoe UI, Arial";
+ctx.fillText("← MENU (Esc)", bx + 10, by + 20);
+ctx.restore();
+return { bx, by, bw, bh };
+}
+
+function draw() {
+const bg = ctx.createLinearGradient(0, 0, 0, H);
+bg.addColorStop(0, levelTheme.top);
+bg.addColorStop(1, levelTheme.bot);
+ctx.fillStyle = bg;
+ctx.fillRect(0, 0, W, H);
+
+drawStars(starsFar, 0.10);
+drawStars(starsNear, 0.22);
+drawDecor();
+
+glow(() => {
+ctx.strokeStyle = levelTheme.accent;
+ctx.lineWidth = 2;
+ctx.beginPath(); ctx.moveTo(0, groundY + 1); ctx.lineTo(W, groundY + 1); ctx.stroke();
+ctx.globalAlpha = 0.65;
+ctx.beginPath(); ctx.moveTo(0, ceilingY); ctx.lineTo(W, ceilingY); ctx.stroke();
+}, levelTheme.accent, 18, 0.25);
+
+// trail
+for (const t of trail) {
+const a = clamp(t.life / 18, 0, 1);
+ctx.save();
+ctx.globalAlpha = a * 0.45;
+ctx.shadowColor = t.c;
+ctx.shadowBlur = 14;
+ctx.fillStyle = t.c;
+ctx.fillRect(t.x, t.y, 4, 4);
+ctx.restore();
+}
+
+// objects
+for (const o of objs) {
+if (o.type === "spike") {
+const baseY = (o.dir === 1) ? groundY : ceilingY;
+const tipY = (o.dir === 1) ? (baseY - o.h) : (baseY + o.h);
+glow(() => {
+ctx.fillStyle = "rgba(255,80,130,0.95)";
+ctx.beginPath();
+ctx.moveTo(o.x, baseY);
+ctx.lineTo(o.x + o.w/2, tipY);
+ctx.lineTo(o.x + o.w, baseY);
+ctx.closePath();
+ctx.fill();
+}, "rgba(255,80,130,1)", 22, 1);
+} else if (o.type === "block" || o.type === "mblock") {
+glow(() => {
+ctx.fillStyle = o.type === "mblock" ? "rgba(120,190,255,0.92)" : "rgba(120,190,255,0.85)";
+roundRectPath(o.x, o.y, o.w, o.h, 10);
+ctx.fill();
+}, "rgba(90,160,255,1)", 22, 1);
+} else if (o.type === "pad") {
+glow(() => {
+ctx.fillStyle = "rgba(255,220,90,0.95)";
+roundRectPath(o.x, o.y, o.w, o.h, 8);
+ctx.fill();
+}, "rgba(255,220,90,1)", 18, 1);
+} else if (o.type === "orb") {
+const c = o.used ? "rgba(170,120,255,0.28)" : "rgba(170,120,255,0.95)";
+glow(() => {
+ctx.fillStyle = c;
+ctx.beginPath();
+ctx.arc(o.x + o.w/2, o.y + o.h/2, o.w/2, 0, Math.PI*2);
+ctx.fill();
+}, "rgba(170,120,255,1)", 18, 1);
+} else if (o.type === "saw") {
+glow(() => {
+ctx.save();
+ctx.translate(o.x, o.y);
+ctx.rotate(o.rot);
+ctx.fillStyle = "rgba(255,120,200,0.95)";
+ctx.beginPath();
+ctx.arc(0, 0, o.r, 0, Math.PI*2);
+ctx.fill();
+
+// teeth
+ctx.globalAlpha = 0.85;
+ctx.strokeStyle = "rgba(255,255,255,0.75)";
+ctx.lineWidth = 2;
+for (let i = 0; i < 10; i++) {
+const a = (i / 10) * Math.PI * 2;
+const x1 = Math.cos(a) * (o.r - 2);
+const y1 = Math.sin(a) * (o.r - 2);
+const x2 = Math.cos(a) * (o.r + 6);
+const y2 = Math.sin(a) * (o.r + 6);
+ctx.beginPath();
+ctx.moveTo(x1, y1);
+ctx.lineTo(x2, y2);
+ctx.stroke();
+}
+ctx.restore();
+}, "rgba(255,120,200,1)", 22, 1);
+} else {
+const col =
+o.type === "portalUFO" ? "rgba(120,210,255,0.95)" :
+o.type === "portalCube" ? "rgba(0,255,190,0.95)" :
+"rgba(255,220,90,0.95)";
+glow(() => {
+ctx.fillStyle = col;
+roundRectPath(o.x, o.y, o.w, o.h, 16);
+ctx.fill();
+}, col, 22, 0.9);
+}
+}
+
+// particles
+for (const s of particles) {
+const a = clamp(s.life / 38, 0, 1);
+ctx.save();
+ctx.globalAlpha = a * 0.9;
+ctx.shadowColor = s.c;
+ctx.shadowBlur = 12;
+ctx.fillStyle = s.c;
+ctx.fillRect(s.x, s.y, 3, 3);
+ctx.restore();
+}
+
+drawPlayer();
+
+// UI
+ctx.fillStyle = "rgba(255,255,255,0.90)";
+ctx.font = "16px system-ui, Segoe UI, Arial";
+const name =
+levelKey === "custom" ? "LEVEL 4 — CUSTOM" :
+LEVELS[levelKey]?.name || "LEVEL";
+ctx.fillText(`${name} • Mode: ${mode.toUpperCase()} • Gravity: ${gSign === 1 ? "NORMAL" : "FLIPPED"} • Speed: ${SPEED.toFixed(1)}`, 16, 28);
+
+if (!inMenu) menuBtnRect = drawMenuButton();
+drawProgress();
+
+if (dead || won) {
+ctx.fillStyle = "rgba(0,0,0,0.55)";
+ctx.fillRect(0, 0, W, H);
+ctx.textAlign = "center";
+
+ctx.fillStyle = "rgba(255,255,255,0.95)";
+ctx.font = "34px system-ui, Segoe UI, Arial";
+ctx.fillText(won ? "Level Complete!" : "Crashed!", W/2, H/2 - 10);
+
+ctx.font = "16px system-ui, Segoe UI, Arial";
+ctx.fillStyle = "rgba(255,255,255,0.75)";
+const pct = Math.floor(clamp(dist / levelLen, 0, 1) * 100);
+ctx.fillText(`Progress: ${pct}% • Space/Click = Restart • Esc = Menu`, W/2, H/2 + 22);
+
+ctx.textAlign = "left";
+}
+}
+
+// ========================= MAIN LOOP =========================
+function loop() {
+update();
+draw();
+requestAnimationFrame(loop);
+}
+
+// ========================= INPUT =========================
+window.addEventListener("keydown", (e) => {
+if (e.code === "Escape") { backToMenu(); return; }
+if (inMenu) return;
+
+if (e.code === "Space" || e.code === "ArrowUp") {
+if (dead || won) { resetRun(); return; }
+if (!hold) doAction();
+hold = true;
+}
+if (e.code === "KeyR") resetRun();
+}, { passive: true });
+
+window.addEventListener("keyup", (e) => {
+if (e.code === "Space" || e.code === "ArrowUp") hold = false;
+}, { passive: true });
+
+canvas.addEventListener("mousedown", (ev) => {
+if (inMenu) return;
+
+// click menu button
+const r = canvas.getBoundingClientRect();
+const mx = (ev.clientX - r.left) * (W / r.width);
+const my = (ev.clientY - r.top) * (H / r.height);
+const { bx, by, bw, bh } = menuBtnRect;
+if (mx >= bx && mx <= bx + bw && my >= by && my <= by + bh) {
+backToMenu();
+return;
+}
+
+if (dead || won) { resetRun(); return; }
+doAction();
+hold = true;
+});
+window.addEventListener("mouseup", () => { hold = false; });
+
+// ========================= STARTUP =========================
+setMenuTab("levels");
+setLevel("easy");
+regenDecor();
+loop();
+})();
+(the big (()=>{ ... })(); ) */
+</script>
+</body>
+</html>
